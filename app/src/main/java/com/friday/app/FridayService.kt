@@ -157,6 +157,7 @@ class FridayService : Service() {
                     restartWakeSoon(300)
                 }
             } else {
+                toast("सुना: " + texts.joinToString(" | "))
                 val cmd = texts.map { CommandParser.parse(it) }.firstOrNull { it != Command.NONE }
                 if (cmd != null) {
                     execute(cmd)
@@ -170,6 +171,7 @@ class FridayService : Service() {
         override fun onError(error: Int) {
             if (stopped) return
             if (waitingForCommand) {
+                toast("एरर कोड: $error")
                 if (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                     restartWakeSoon(500) // कुछ बोला ही नहीं
                 } else {
