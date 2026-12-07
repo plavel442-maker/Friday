@@ -30,7 +30,7 @@ import java.util.Locale
  * Friday की बैकग्राउंड सर्विस।
  * 1) "Wake up Friday" सुनती रहती है
  * 2) वेक होने पर एक कमांड सुनती है (हिंदी/बंगाली/मराठी/अंग्रेज़ी)
- * 3) कमांड चलाती है (टॉर्च ऑन/ऑफ, कोई भी ऐप खोलना) और बोलकर जवाब देती है
+ * 3) कमांड चलाती है (टॉर्च ऑन/ऑफ, कोई भी ऐप खोलना) और अंग्रेज़ी में बोलकर जवाब देती है
  */
 class FridayService : Service() {
 
@@ -47,7 +47,7 @@ class FridayService : Service() {
     private var waitingForCommand = false
     private var failedAttempts = 0
     private var stopped = false
-    private var lastLang = "hi-IN"
+    private var lastLang = "en-IN"
 
     private lateinit var cameraManager: CameraManager
     private var torchId: String? = null
@@ -89,7 +89,7 @@ class FridayService : Service() {
         }
         startInForeground()
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            toast("इस फोन में Google Speech सर्विस नहीं मिली। Google ऐप अपडेट करें।")
+            toast("Google Speech service not found on this phone. Please update the Google app.")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -116,10 +116,10 @@ class FridayService : Service() {
         )
         val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Friday सुन रहा है")
-            .setContentText("\"Wake up Friday\" बोलिए")
+            .setContentTitle("Friday is listening")
+            .setContentText("Say \"Wake up Friday\"")
             .setContentIntent(openApp)
-            .addAction(0, "बंद करो", stop)
+            .addAction(0, "Stop", stop)
             .setOngoing(true)
             .build()
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
@@ -172,14 +172,14 @@ class FridayService : Service() {
             if (!waitingForCommand) {
                 if (texts.any { CommandParser.isWakeUp(it) }) {
                     failedAttempts = 0
-                    toast("हाँ बोलिए, मैं सुन रहा हूँ")
+                    toast("Yes, I'm listening")
                     // पहले जवाब बोलेगा, फिर कमांड सुनेगा (ताकि अपनी ही आवाज़ न सुन ले)
                     speak(phrase("wake", lastLang), lastLang, fallbackBeep = true) { startCommandListening() }
                 } else {
                     restartWakeSoon(300)
                 }
             } else {
-                toast("सुना: " + texts.joinToString(" | "))
+                toast("Heard: " + texts.joinToString(" | "))
                 handleCommand(texts)
             }
         }
@@ -187,7 +187,7 @@ class FridayService : Service() {
         override fun onError(error: Int) {
             if (stopped) return
             if (waitingForCommand) {
-                toast("एरर कोड: $error")
+                toast("Error code: $error")
                 if (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                     restartWakeSoon(500) // कुछ बोला ही नहीं
                 } else {
@@ -211,10 +211,10 @@ class FridayService : Service() {
     private fun retryCommandOrGiveUp() {
         failedAttempts++
         if (failedAttempts < 3) {
-            toast("समझ नहीं आया, फिर से बोलिए")
+            toast("Sorry, say that again")
             speak(phrase("again", lastLang), lastLang, fallbackBeep = true) { startCommandListening() }
         } else {
-            toast("कमांड समझ नहीं आया")
+            toast("Could not understand the command")
             speak(phrase("giveup", lastLang), lastLang) { restartWakeSoon(300) }
         }
     }
@@ -250,7 +250,7 @@ class FridayService : Service() {
                 val lang = detectLang(t)
                 lastLang = lang
                 val ok = launcher.launch(app)
-                toast(if (ok) "${app.label} खोल रहा हूँ" else "${app.label} नहीं खुल पाया")
+                toast(if (ok) "Opening ${app.label}" else "Could not open ${app.label}")
                 val key = if (ok) "opening" else "open_fail"
                 speak(phrase(key, lang, app.label), lang) { restartWakeSoon(300) }
                 return
@@ -261,7 +261,7 @@ class FridayService : Service() {
         if (openText != null) {
             val lang = detectLang(openText)
             lastLang = lang
-            toast("ऐप नहीं मिला")
+            toast("App not found")
             speak(phrase("app_not_found", lang), lang) { restartWakeSoon(300) }
             return
         }
@@ -271,83 +271,35 @@ class FridayService : Service() {
     private fun setTorch(on: Boolean): Boolean {
         val id = torchId
         if (id == null) {
-            toast("इस फोन में फ्लैश नहीं मिला")
+            toast("No flashlight found on this phone")
             return false
         }
         return try {
             cameraManager.setTorchMode(id, on)
-            toast(if (on) "टॉर्च चालू" else "टॉर्च बंद")
+            toast(if (on) "Torch on" else "Torch off")
             true
         } catch (e: Exception) {
-            toast("टॉर्च चलाने में दिक्कत आई")
+            toast("Could not use the torch")
             false
         }
     }
 
     // ---------- बोलकर जवाब ----------
 
-    private fun detectLang(text: String): String = when {
-        text.any { it in '\u0980'..'\u09FF' } -> "bn-IN"
-        text.contains("करा") || text.contains("सुरू") || text.contains("उघडा") -> "mr-IN"
-        text.any { it in '\u0900'..'\u097F' } -> "hi-IN"
-        else -> "en-IN"
-    }
+    // जवाब हमेशा अंग्रेज़ी में दिया जाएगा (कमांड किसी भी भाषा में बोल सकते हैं)
+    private fun detectLang(text: String): String = "en-IN"
 
+    // सारे जवाब अंग्रेज़ी में
     private fun phrase(key: String, lang: String, arg: String = ""): String = when (key) {
-        "wake" -> when (lang) {
-            "bn-IN" -> "হ্যাঁ, বলুন"
-            "mr-IN" -> "हो, सांगा"
-            "en-IN" -> "Yes, I'm listening"
-            else -> "जी, बोलिए"
-        }
-        "again" -> when (lang) {
-            "bn-IN" -> "বুঝতে পারিনি, আবার বলুন"
-            "mr-IN" -> "समजलं नाही, पुन्हा सांगा"
-            "en-IN" -> "Sorry, say that again"
-            else -> "समझ नहीं आया, फिर से बोलिए"
-        }
-        "giveup" -> when (lang) {
-            "bn-IN" -> "দুঃখিত, বুঝতে পারলাম না"
-            "mr-IN" -> "माफ करा, समजलं नाही"
-            "en-IN" -> "Sorry, I could not understand"
-            else -> "माफ़ कीजिए, समझ नहीं पाया"
-        }
-        "torch_on" -> when (lang) {
-            "bn-IN" -> "টর্চ চালু করেছি"
-            "mr-IN" -> "टॉर्च सुरू केली"
-            "en-IN" -> "Torch is on"
-            else -> "टॉर्च चालू कर दी"
-        }
-        "torch_off" -> when (lang) {
-            "bn-IN" -> "টর্চ বন্ধ করেছি"
-            "mr-IN" -> "टॉर्च बंद केली"
-            "en-IN" -> "Torch is off"
-            else -> "टॉर्च बंद कर दी"
-        }
-        "torch_fail" -> when (lang) {
-            "bn-IN" -> "টর্চ চালানো গেল না"
-            "mr-IN" -> "टॉर्च चालू करता आली नाही"
-            "en-IN" -> "I could not use the torch"
-            else -> "टॉर्च नहीं चला पाया"
-        }
-        "opening" -> when (lang) {
-            "bn-IN" -> "$arg খুলছি"
-            "mr-IN" -> "$arg उघडत आहे"
-            "en-IN" -> "Opening $arg"
-            else -> "$arg खोल रहा हूँ"
-        }
-        "open_fail" -> when (lang) {
-            "bn-IN" -> "$arg খোলা গেল না"
-            "mr-IN" -> "$arg उघडता आलं नाही"
-            "en-IN" -> "I could not open $arg"
-            else -> "$arg नहीं खुल पाया"
-        }
-        "app_not_found" -> when (lang) {
-            "bn-IN" -> "অ্যাপটা খুঁজে পাইনি"
-            "mr-IN" -> "अ‍ॅप सापडलं नाही"
-            "en-IN" -> "I could not find that app"
-            else -> "वो ऐप नहीं मिला"
-        }
+        "wake" -> "Yes, I'm listening"
+        "again" -> "Sorry, say that again"
+        "giveup" -> "Sorry, I could not understand"
+        "torch_on" -> "Torch is on"
+        "torch_off" -> "Torch is off"
+        "torch_fail" -> "I could not use the torch"
+        "opening" -> "Opening $arg"
+        "open_fail" -> "I could not open $arg"
+        "app_not_found" -> "I could not find that app"
         else -> ""
     }
 
