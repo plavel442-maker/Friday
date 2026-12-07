@@ -19,15 +19,18 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import java.util.Locale
 
 /**
  * Friday की बैकग्राउंड सर्विस।
  * 1) "Wake up Friday" सुनती रहती है
  * 2) वेक होने पर एक कमांड सुनती है (हिंदी/बंगाली/मराठी/अंग्रेज़ी)
- * 3) कमांड चला देती है (अभी: टॉर्च ऑन/ऑफ)
+ * 3) कमांड चलाती है (टॉर्च ऑन/ऑफ, कोई भी ऐप खोलना) और बोलकर जवाब देती है
  */
 class FridayService : Service() {
 
@@ -44,19 +47,38 @@ class FridayService : Service() {
     private var waitingForCommand = false
     private var failedAttempts = 0
     private var stopped = false
+    private var lastLang = "hi-IN"
 
     private lateinit var cameraManager: CameraManager
     private var torchId: String? = null
+    private lateinit var launcher: AppLauncher
+
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    @Volatile private var pendingAfterSpeech: (() -> Unit)? = null
+    private var speechId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        launcher = AppLauncher(this)
         cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
         torchId = cameraManager.cameraIdList.firstOrNull { id ->
             val c = cameraManager.getCameraCharacteristics(id)
             c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
                 c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        }
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                ttsReady = true
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) { handler.post { finishSpeech() } }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) { handler.post { finishSpeech() } }
+                })
+            }
         }
     }
 
@@ -149,22 +171,16 @@ class FridayService : Service() {
             val texts = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
             if (!waitingForCommand) {
                 if (texts.any { CommandParser.isWakeUp(it) }) {
-                    beep()
-                    toast("हाँ बोलिए, मैं सुन रहा हूँ")
                     failedAttempts = 0
-                    startCommandListening()
+                    toast("हाँ बोलिए, मैं सुन रहा हूँ")
+                    // पहले जवाब बोलेगा, फिर कमांड सुनेगा (ताकि अपनी ही आवाज़ न सुन ले)
+                    speak(phrase("wake", lastLang), lastLang, fallbackBeep = true) { startCommandListening() }
                 } else {
                     restartWakeSoon(300)
                 }
             } else {
                 toast("सुना: " + texts.joinToString(" | "))
-                val cmd = texts.map { CommandParser.parse(it) }.firstOrNull { it != Command.NONE }
-                if (cmd != null) {
-                    execute(cmd)
-                    restartWakeSoon(600)
-                } else {
-                    retryCommandOrGiveUp()
-                }
+                handleCommand(texts)
             }
         }
 
@@ -196,11 +212,10 @@ class FridayService : Service() {
         failedAttempts++
         if (failedAttempts < 3) {
             toast("समझ नहीं आया, फिर से बोलिए")
-            beep()
-            startCommandListening()
+            speak(phrase("again", lastLang), lastLang, fallbackBeep = true) { startCommandListening() }
         } else {
             toast("कमांड समझ नहीं आया")
-            restartWakeSoon(500)
+            speak(phrase("giveup", lastLang), lastLang) { restartWakeSoon(300) }
         }
     }
 
@@ -211,26 +226,155 @@ class FridayService : Service() {
 
     // ---------- कमांड चलाना ----------
 
-    private fun execute(cmd: Command) {
-        when (cmd) {
-            Command.TORCH_ON -> setTorch(true)
-            Command.TORCH_OFF -> setTorch(false)
-            Command.NONE -> {}
+    private fun handleCommand(texts: List<String>) {
+        // 1) टॉर्च
+        for (t in texts) {
+            val cmd = CommandParser.parse(t)
+            if (cmd != Command.NONE) {
+                val lang = detectLang(t)
+                lastLang = lang
+                val ok = setTorch(cmd == Command.TORCH_ON)
+                val key = when {
+                    !ok -> "torch_fail"
+                    cmd == Command.TORCH_ON -> "torch_on"
+                    else -> "torch_off"
+                }
+                speak(phrase(key, lang), lang) { restartWakeSoon(300) }
+                return
+            }
         }
+        // 2) ऐप खोलना
+        for (t in texts) {
+            val app = launcher.findApp(t)
+            if (app != null) {
+                val lang = detectLang(t)
+                lastLang = lang
+                val ok = launcher.launch(app)
+                toast(if (ok) "${app.label} खोल रहा हूँ" else "${app.label} नहीं खुल पाया")
+                val key = if (ok) "opening" else "open_fail"
+                speak(phrase(key, lang, app.label), lang) { restartWakeSoon(300) }
+                return
+            }
+        }
+        // 3) "खोलो" बोला पर ऐप नहीं मिला
+        val openText = texts.firstOrNull { launcher.isOpenIntent(it) }
+        if (openText != null) {
+            val lang = detectLang(openText)
+            lastLang = lang
+            toast("ऐप नहीं मिला")
+            speak(phrase("app_not_found", lang), lang) { restartWakeSoon(300) }
+            return
+        }
+        retryCommandOrGiveUp()
     }
 
-    private fun setTorch(on: Boolean) {
+    private fun setTorch(on: Boolean): Boolean {
         val id = torchId
         if (id == null) {
             toast("इस फोन में फ्लैश नहीं मिला")
-            return
+            return false
         }
-        try {
+        return try {
             cameraManager.setTorchMode(id, on)
             toast(if (on) "टॉर्च चालू" else "टॉर्च बंद")
+            true
         } catch (e: Exception) {
             toast("टॉर्च चलाने में दिक्कत आई")
+            false
         }
+    }
+
+    // ---------- बोलकर जवाब ----------
+
+    private fun detectLang(text: String): String = when {
+        text.any { it in '\u0980'..'\u09FF' } -> "bn-IN"
+        text.contains("करा") || text.contains("सुरू") || text.contains("उघडा") -> "mr-IN"
+        text.any { it in '\u0900'..'\u097F' } -> "hi-IN"
+        else -> "en-IN"
+    }
+
+    private fun phrase(key: String, lang: String, arg: String = ""): String = when (key) {
+        "wake" -> when (lang) {
+            "bn-IN" -> "হ্যাঁ, বলুন"
+            "mr-IN" -> "हो, सांगा"
+            "en-IN" -> "Yes, I'm listening"
+            else -> "जी, बोलिए"
+        }
+        "again" -> when (lang) {
+            "bn-IN" -> "বুঝতে পারিনি, আবার বলুন"
+            "mr-IN" -> "समजलं नाही, पुन्हा सांगा"
+            "en-IN" -> "Sorry, say that again"
+            else -> "समझ नहीं आया, फिर से बोलिए"
+        }
+        "giveup" -> when (lang) {
+            "bn-IN" -> "দুঃখিত, বুঝতে পারলাম না"
+            "mr-IN" -> "माफ करा, समजलं नाही"
+            "en-IN" -> "Sorry, I could not understand"
+            else -> "माफ़ कीजिए, समझ नहीं पाया"
+        }
+        "torch_on" -> when (lang) {
+            "bn-IN" -> "টর্চ চালু করেছি"
+            "mr-IN" -> "टॉर्च सुरू केली"
+            "en-IN" -> "Torch is on"
+            else -> "टॉर्च चालू कर दी"
+        }
+        "torch_off" -> when (lang) {
+            "bn-IN" -> "টর্চ বন্ধ করেছি"
+            "mr-IN" -> "टॉर्च बंद केली"
+            "en-IN" -> "Torch is off"
+            else -> "टॉर्च बंद कर दी"
+        }
+        "torch_fail" -> when (lang) {
+            "bn-IN" -> "টর্চ চালানো গেল না"
+            "mr-IN" -> "टॉर्च चालू करता आली नाही"
+            "en-IN" -> "I could not use the torch"
+            else -> "टॉर्च नहीं चला पाया"
+        }
+        "opening" -> when (lang) {
+            "bn-IN" -> "$arg খুলছি"
+            "mr-IN" -> "$arg उघडत आहे"
+            "en-IN" -> "Opening $arg"
+            else -> "$arg खोल रहा हूँ"
+        }
+        "open_fail" -> when (lang) {
+            "bn-IN" -> "$arg খোলা গেল না"
+            "mr-IN" -> "$arg उघडता आलं नाही"
+            "en-IN" -> "I could not open $arg"
+            else -> "$arg नहीं खुल पाया"
+        }
+        "app_not_found" -> when (lang) {
+            "bn-IN" -> "অ্যাপটা খুঁজে পাইনি"
+            "mr-IN" -> "अ‍ॅप सापडलं नाही"
+            "en-IN" -> "I could not find that app"
+            else -> "वो ऐप नहीं मिला"
+        }
+        else -> ""
+    }
+
+    /** बोलता है, और बोलना ख़त्म होने के बाद `then` चलाता है। */
+    private fun speak(text: String, lang: String, fallbackBeep: Boolean = false, then: () -> Unit) {
+        val engine = tts
+        var canSpeak = ttsReady && engine != null && text.isNotEmpty()
+        if (canSpeak) {
+            val r = engine!!.setLanguage(Locale.forLanguageTag(lang))
+            if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) canSpeak = false
+        }
+        if (!canSpeak) {
+            if (fallbackBeep) beep()
+            handler.postDelayed({ if (!stopped) then() }, 300)
+            return
+        }
+        val id = ++speechId
+        pendingAfterSpeech = then
+        engine!!.speak(text, TextToSpeech.QUEUE_FLUSH, null, "friday_$id")
+        // सुरक्षा: अगर बोलना ख़त्म होने की खबर न आए तो भी आगे बढ़ें
+        handler.postDelayed({ if (id == speechId) finishSpeech() }, 7000)
+    }
+
+    private fun finishSpeech() {
+        val cb = pendingAfterSpeech ?: return
+        pendingAfterSpeech = null
+        if (!stopped) cb()
     }
 
     // ---------- छोटे हेल्पर ----------
@@ -251,6 +395,9 @@ class FridayService : Service() {
         handler.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         recognizer = null
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
         super.onDestroy()
     }
 }
