@@ -48,9 +48,9 @@ class MainActivity : Activity() {
             setOnClickListener { toggle() }
         }
         val help = TextView(this).apply {
-            text = "बोलिए: \"Wake up Friday\"\n" +
-                "फिर: \"टॉर्च ऑन करो\" / \"ফ্ল্যাশ লাইট অফ করো\"\n" +
-                "या: \"यूट्यूब खोलो\" / \"open WhatsApp\" / \"ক্যামেরা খোলো\""
+            text = "Say: \"Wake up Friday\"\n" +
+                "Then: \"torch on\" / \"टॉर्च ऑन करो\" / \"ফ্ল্যাশ লাইট অফ করো\"\n" +
+                "Or: \"open YouTube\" / \"यूट्यूब खोलो\" / \"ক্যামেরা খোলো\""
             textSize = 14f
             setTextColor(Color.parseColor("#90A4AE"))
             gravity = Gravity.CENTER
@@ -70,11 +70,11 @@ class MainActivity : Activity() {
 
     private fun refreshUi() {
         if (FridayService.running) {
-            status.text = "Friday चालू है और सुन रहा है"
-            button.text = "Friday बंद करो"
+            status.text = "Friday is ON and listening"
+            button.text = "Turn Friday OFF"
         } else {
-            status.text = "Friday बंद है"
-            button.text = "Friday चालू करो"
+            status.text = "Friday is OFF"
+            button.text = "Turn Friday ON"
         }
     }
 
@@ -102,13 +102,13 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(code, perms, results)
         val micOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        if (micOk) afterBasicPermissions() else status.text = "माइक की इजाज़त चाहिए, वरना Friday सुन नहीं पाएगा"
+        if (micOk) afterBasicPermissions() else status.text = "Microphone permission is needed, otherwise Friday cannot listen"
     }
 
     // ऐप खोलने के लिए "Display over other apps" की इजाज़त चाहिए
     private fun afterBasicPermissions() {
         if (!Settings.canDrawOverlays(this)) {
-            status.text = "ऐप खोलने के लिए \"Display over other apps\" की इजाज़त दीजिए,\nफिर वापस आकर \"Friday चालू करो\" दबाइए"
+            status.text = "Allow \"Display over other apps\" for Friday to open apps,\nthen come back and tap \"Turn Friday ON\""
             startActivity(
                 Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
             )
